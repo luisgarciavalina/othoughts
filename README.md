@@ -36,7 +36,10 @@ Othoughts is an independent project. It is not affiliated with toketaWare or wit
 
 **Look**
 - Seven map styles per canvas (paper, classic, underline, chalkboard, notebook, night, or none) and seven backgrounds, chosen independently.
+- Cards fit their text, like in iThoughts: a card of a map grows while you type in it, and when you finish it takes the width and height its text needs; long lines wrap. Double-click any edge of a card to fit it, or fit the whole map from the card menu.
+- Card text can be made up to 16 px larger, from the tools button or the settings.
 - A handle on each card scales the card and its text together.
+- Text stays readable when you zoom out: instead of the gray blocks Obsidian draws, each card shows its text in larger letters.
 - Optional larger text for the root and the main branches, an optional zoom level when opening a canvas, and a zoom indicator.
 
 **Arrows that stay tidy**
@@ -79,7 +82,7 @@ By default an arrow goes from parent to child. If an arrow has its head on the s
 
 ## Good to know
 
-**What changes as soon as you install it.** Nothing in your files changes until you use a command, with two exceptions that you can turn off in the settings: arrows switch sides when you drag a card (*Adjust arrow sides*, which saves the new sides in the canvas file), and arrows are drawn with smooth curves (*Smooth curves*, display only). Both apply to every canvas, not only to mind maps.
+**What changes as soon as you install it.** Nothing in your files changes until you use a command, with two exceptions that you can turn off in the settings: arrows switch sides when you drag a card (*Adjust arrow sides*, which saves the new sides in the canvas file), and arrows are drawn with smooth curves (*Smooth curves*, display only). Both apply to every canvas, not only to mind maps. Cards of a map also grow with their text while you type and fit it when you finish, and double-clicking a card's edge fits it in both directions (*Cards fit their text*).
 
 
 - **Collapsed branches are stored inside the canvas file**, in the card that hides them. They are not visible to other apps, or to Obsidian without this plugin. **Before you uninstall the plugin, run *Expand all branches* in each canvas that has collapsed branches.** As a safety net, the last collapsed branches are also kept in the plugin's data (*Restore lost collapsed branches*).

@@ -1,5 +1,19 @@
 # Changelog
 
+## 5.4.0
+
+- **Text stays readable when you zoom out.** Obsidian replaces the text of every card with a gray block below 31 %. Now each card keeps its text at any zoom, in larger letters as you move away; if it does not all fit, you see the beginning. The smallest size on screen can be set, and the feature can be turned off. The canvas file is not changed.
+- **Better arranging.** Each family of cards starts at the same distance from its parent, so one very wide card no longer pushes away its whole level; families that nearly line up share a column; branches sit as close as their cards allow, and maps take less room.
+- Automatic alignment moves a neighboring map only when their cards would overlap, and only as much as needed.
+- **Shorter card menu**, showing only what applies to that card. Style, background, map direction and alignment mode live in the tools panel (and in the command palette).
+- The collapse buttons keep a usable size when zoomed out.
+
+## 5.3.0
+
+- **Cards fit their text.** While you type in a card of a map, it grows with the text; when you finish, it takes the width and height its text needs; long lines wrap at a width that grows with the text size. Double-clicking any edge of a card now fits it in both directions (Obsidian only fits the height, or only narrows it). New commands and menu items fit the selected cards or every card of the map. Can be turned off in the settings.
+- Card text can be made up to 16 px larger (it stopped at 6).
+- **Arrange** in the tools panel, and *Arrange the branch* and *Sort children* in the card menu, act on the chosen card and its children; the rest of the map stays where it is. With nothing selected, *Arrange* still arranges the whole map.
+
 ## 5.2.2
 
 - Styles no longer use the CSS `:has()` selector, which is slow to re-evaluate. Cards that show an image, a video or a web page are marked by the plugin instead.

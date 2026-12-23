@@ -74,6 +74,9 @@ const boton = (panel, texto) => {
 	ok(p.estado.mode === 'full', 'y se puede cambiar la alineacion');
 	boton(panel, 'Esquema').fire('click');
 	ok(p.hechos.indexOf('esquema') > -1, 'las acciones tambien andan');
+	p.hechos.length = 0;
+	boton(panel, 'Reorganizar').fire('click');
+	ok(p.hechos.length === 1 && /^reorganizar:\w+(-\w)?:(undefined|false)$/.test(p.hechos[0]), 'Reorganizar no fuerza todo el mapa: organiza lo elegido (' + p.hechos[0] + ')');
 }
 {   // el fondo se elige aparte del estilo
 	const p = plugin();

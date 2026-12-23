@@ -93,6 +93,7 @@ const DEFAULT_SETTINGS = {
 	sizeGrip: true,         // punto para estirar caja y letra juntas
 	fontBump: 0,            // px de mas para la letra dentro de las cajas (0 = como Obsidian)
 	fontLevels: false,      // letra mas grande en la raiz y en las ramas principales
+	fitToText: true,        // las cajas de los mapas se ajustan a su texto (al editar y con doble clic en un borde)
 	toolPanel: true,        // boton de herramientas dentro del canvas
 	revealExport: true,     // al exportar un .mm o .opml, mostrarlo en el explorador de archivos
 	smoothCurves: true,     // curvas de las lineas mas suaves que las de Obsidian
@@ -102,6 +103,8 @@ const DEFAULT_SETTINGS = {
 	zoomOnEdit: false,      // al escribir, acercar la vista si la letra se ve chica
 	openZoom: 0,            // zoom al abrir un canvas, en % (0 = encuadrar todo, como Obsidian)
 	zoomIndicator: true,    // mostrar el nivel de zoom
+	legibleZoom: true,      // al alejar, el texto de las tarjetas se sigue leyendo
+	legiblePx: 9,           // tamano minimo de letra en pantalla al alejar
 	readablePx: 14,         // tamano minimo de letra en pantalla al escribir
 	dragModifier: 'none',   // none | alt | shift | ctrl  (tecla que ACTIVA el arrastre de rama)
 	useArrowDirection: true,// si la flecha apunta al padre, invertir la relacion
@@ -609,7 +612,8 @@ function paintToolPanel(plugin, canvas, panel) {
 	}
 
 	const acc = seccion(panel, t('Actions'));
-	chip(acc, t('Rearrange'), false, t('Arrange the whole map in the chosen direction'), () => plugin.layout(st.dir, true));
+	chip(acc, t('Rearrange'), false, t('Arrange the selected card and its children, or the whole map if nothing is selected'), () => plugin.layout(st.dir));
+	chip(acc, t('Fit to text'), false, t('The selected cards take the size their text needs'), () => plugin.fitToText('selection'));
 	chip(acc, t('Collapse all'), false, t('Close every branch'), () => plugin.collapseAll());
 	chip(acc, t('Expand all'), false, t('Open every branch'), () => plugin.expandAll());
 	chip(acc, t('Outline'), false, t('See the map as an outline'), () => plugin.openOutline());
@@ -993,6 +997,77 @@ function mirrorBranch(data, entry, dir, signum) {
 	}
 }
 
+/**
+ * Donde empieza (en profundidad) cada nodo que cuelga de `root`. Cada familia
+ * arranca a `gap` de su madre, como en iThoughts: una tarjeta muy ancha solo
+ * aleja a sus propias hijas, no a todo el nivel. Las familias de un mismo nivel
+ * que quedarian casi a la misma altura comparten la linea de salida, asi el
+ * mapa se sigue leyendo por columnas.
+ */
+function depthStarts(root, kids, childrenOf, dsz, gap) {
+	const starts = new Map([[root.id, 0]]);
+	let families = kids.length ? [{ parent: root, kids }] : [];
+	while (families.length) {
+		for (const f of families) f.at = starts.get(f.parent.id) + dsz(f.parent) + gap;
+		families.sort((a, b) => a.at - b.at);
+		const next = [];
+		for (let i = 0; i < families.length;) {
+			let j = i;
+			while (j + 1 < families.length && families[j + 1].at - families[i].at <= gap) j++;
+			for (let k = i; k <= j; k++) {
+				for (const c of families[k].kids) {
+					starts.set(c.id, families[j].at);
+					const own = childrenOf(c);
+					if (own.length) next.push({ parent: c, kids: own });
+				}
+			}
+			i = j + 1;
+		}
+		families = next;
+	}
+	return starts;
+}
+
+/**
+ * Acomoda ramas hermanas una despues de la otra, tan juntas como lo permitan
+ * sus tarjetas (no sus rectangulos): una hoja puede ubicarse en el hueco que
+ * deja la rama de al lado. Cada bloque es una lista de cajas { d0, d1, b0, b1 }
+ * medidas desde el centro de su tarjeta. Devuelve el centro de cada bloque.
+ */
+function packBranches(blocks, gap) {
+	const CLEAR = 24; // aire en profundidad para considerar que dos cajas se estorban
+	const need = (a, b) => {
+		const g = a.length > 1 || b.length > 1 ? gap * 1.5 : gap; // las ramas se separan un poco mas que las hojas
+		let min = -Infinity;
+		for (const p of a) {
+			for (const q of b) {
+				if (p.d0 < q.d1 + CLEAR && q.d0 < p.d1 + CLEAR) min = Math.max(min, p.b1 - q.b0 + g);
+			}
+		}
+		return min;
+	};
+	const at = [];
+	for (let i = 0; i < blocks.length; i++) {
+		if (!i) { at.push(0); continue; }
+		const wants = [];
+		let pos = -Infinity;
+		let rival = 0;
+		for (let k = 0; k < i; k++) {
+			wants[k] = at[k] + need(blocks[k], blocks[i]);
+			if (wants[k] >= pos) { pos = wants[k]; rival = k; }
+		}
+		at.push(pos);
+		// las que quedaron en el medio se reparten el hueco, en vez de amontonarse arriba
+		const slack = pos - wants[i - 1];
+		let limit = Infinity;
+		for (let m = i - 1; m > rival; m--) {
+			limit = Math.min(limit, slack * (m - rival) / (i - rival), pos - wants[m]);
+			at[m] += limit;
+		}
+	}
+	return at;
+}
+
 function computeLayout(root, dir, settings, bySide) {
 	const horiz = dir === 'right' || dir === 'left' || dir === 'both-h';
 	const twoSided = !!bySide || dir === 'both-h' || dir === 'both-v';
@@ -1000,111 +1075,55 @@ function computeLayout(root, dir, settings, bySide) {
 	const dsz = (n) => (horiz ? n.w : n.h);   // tamano en profundidad
 
 	// Los hijos se ordenan segun su disposicion visual actual, para no barajar el mapa.
+	const order = new Map();
 	const childrenOf = (n) => {
 		if (n.collapsed) return [];
-		const kids = n.children.slice();
-		kids.sort((a, b) => (horiz ? a.y - b.y : a.x - b.x));
-		return kids;
+		if (!order.has(n.id)) order.set(n.id, n.children.slice().sort((a, b) => (horiz ? a.y - b.y : a.x - b.x)));
+		return order.get(n.id);
 	};
 
-	// 1. Profundidad de cada nivel: ancho (o alto) maximo por nivel.
-	const levelSize = [];
-	(function walk(n, lvl) {
-		levelSize[lvl] = Math.max(levelSize[lvl] || 0, dsz(n));
-		childrenOf(n).forEach((c) => walk(c, lvl + 1));
-	})(root, 0);
-	const depthPos = [0];
-	for (let i = 1; i < levelSize.length; i++) {
-		depthPos[i] = depthPos[i - 1] + levelSize[i - 1] + settings.levelGap;
-	}
-
-	// 2. Extension transversal de cada subarbol.
-	const extents = new Map();
-	const extent = (n) => {
-		if (extents.has(n.id)) return extents.get(n.id);
-		const kids = childrenOf(n);
-		let total = 0;
-		if (kids.length) {
-			for (const c of kids) total += extent(c);
-			total += settings.siblingGap * (kids.length - 1);
-		}
-		const value = Math.max(bsz(n), total);
-		extents.set(n.id, value);
-		return value;
+	// Una rama ya armada: todas sus cajas, medidas desde el centro de su tarjeta.
+	// La madre queda a mitad de camino entre su primera y su ultima hija.
+	const build = (n, starts) => {
+		const d0 = starts.get(n.id);
+		const boxes = [{ id: n.id, d0, d1: d0 + dsz(n), b0: -bsz(n) / 2, b1: bsz(n) / 2 }];
+		return boxes.concat(buildKids(childrenOf(n), starts));
 	};
-
-	// 3. Posicion transversal (coordenada del borde inicial) por nodo.
-	const breadth = new Map();
-	const place = (n, start) => {
-		const kids = childrenOf(n);
-		const ext = extent(n);
-		if (!kids.length) {
-			breadth.set(n.id, start + (ext - bsz(n)) / 2);
-			return;
-		}
-		let childTotal = 0;
-		for (const c of kids) childTotal += extent(c);
-		childTotal += settings.siblingGap * (kids.length - 1);
-		let cursor = start + Math.max(0, (ext - childTotal) / 2);
-		for (const c of kids) {
-			place(c, cursor);
-			cursor += extent(c) + settings.siblingGap;
-		}
-		const first = kids[0];
-		const last = kids[kids.length - 1];
-		const center = ((breadth.get(first.id) + bsz(first) / 2) + (breadth.get(last.id) + bsz(last) / 2)) / 2;
-		breadth.set(n.id, center - bsz(n) / 2);
-	};
-
-	const anchorDepthStart = horiz ? root.x : root.y;
-	const anchorDepthEnd = anchorDepthStart + dsz(root);
-	const anchorBreadthCenter = (horiz ? root.y : root.x) + bsz(root) / 2;
-
-	const positions = new Map();
-	const sides = new Map();
-	const sideDirs = twoSided
-		? (horiz ? [SIDE_BY_DIR.right, SIDE_BY_DIR.left] : [SIDE_BY_DIR.down, SIDE_BY_DIR.up])
-		: [SIDE_BY_DIR[dir]];
-
-	const commit = (n, lvl, signum, sideCfg) => {
-		const d = signum > 0
-			? anchorDepthStart + depthPos[lvl]
-			: anchorDepthEnd - depthPos[lvl] - dsz(n);
-		const b = breadth.get(n.id);
-		positions.set(n.id, horiz ? { x: d, y: b } : { x: b, y: d });
-		if (n.parentEdge && sideCfg) {
-			// El extremo "padre" siempre sale por el lado de avance.
-			const cfg = n.parentReversed
-				? { fromSide: sideCfg.to, toSide: sideCfg.from }
-				: { fromSide: sideCfg.from, toSide: sideCfg.to };
-			sides.set(n.parentEdge.id, cfg);
-		}
-		childrenOf(n).forEach((c) => commit(c, lvl + 1, signum, sideCfg));
-	};
-
-	if (!twoSided) {
-		place(root, 0);
-		const shift = (anchorBreadthCenter - bsz(root) / 2) - breadth.get(root.id);
-		breadth.forEach((v, k) => breadth.set(k, v + shift));
-		const signum = (dir === 'left' || dir === 'up') ? -1 : 1;
-		commit(root, 0, signum, settings.setEdgeSides ? sideDirs[0] : null);
-	} else {
-		const kids = childrenOf(root);
-		let groups;
-		if (bySide) {
-			// cada rama se queda del lado de la raiz en el que esta (como iThoughts)
-			const rc = horiz ? root.x + root.w / 2 : root.y + root.h / 2;
-			const primero = !(dir === 'left' || dir === 'up');
-			const pos = [];
-			const neg = [];
-			for (const c of kids) {
-				const cc = horiz ? c.x + c.w / 2 : c.y + c.h / 2;
-				if (cc > rc || (cc === rc && primero)) pos.push(c); else neg.push(c);
+	const buildKids = (kids, starts) => {
+		if (!kids.length) return [];
+		const blocks = kids.map((c) => build(c, starts));
+		const at = packBranches(blocks, settings.siblingGap);
+		const middle = (at[0] + at[at.length - 1]) / 2;
+		const out = [];
+		blocks.forEach((boxes, i) => {
+			for (const b of boxes) {
+				b.b0 += at[i] - middle;
+				b.b1 += at[i] - middle;
+				out.push(b);
 			}
-			groups = [pos, neg];
+		});
+		return out;
+	};
+
+	// Que ramas van para cada lado de la raiz.
+	const kids = childrenOf(root);
+	const back = dir === 'left' || dir === 'up';
+	let groups;
+	if (bySide) {
+		// cada rama se queda del lado de la raiz en el que esta (como iThoughts)
+		const rc = horiz ? root.x + root.w / 2 : root.y + root.h / 2;
+		groups = [{ signum: 1, kids: [] }, { signum: -1, kids: [] }];
+		for (const c of kids) {
+			const cc = horiz ? c.x + c.w / 2 : c.y + c.h / 2;
+			groups[cc > rc || (cc === rc && !back) ? 0 : 1].kids.push(c);
 		}
-		// si no, reparto parejo en dos lados, conservando el orden
-		const totals = kids.map((c) => extent(c));
+	} else if (twoSided) {
+		// reparto parejo en dos lados, conservando el orden
+		const starts = depthStarts(root, kids, childrenOf, dsz, settings.levelGap);
+		const totals = kids.map((c) => {
+			const boxes = build(c, starts);
+			return Math.max(...boxes.map((b) => b.b1)) - Math.min(...boxes.map((b) => b.b0));
+		});
 		const sum = totals.reduce((a, b) => a + b, 0);
 		let acc = 0;
 		let cut = kids.length;
@@ -1112,27 +1131,68 @@ function computeLayout(root, dir, settings, bySide) {
 			acc += totals[i];
 			if (acc >= sum / 2) { cut = i + 1; break; }
 		}
-		if (!groups) groups = [kids.slice(0, cut), kids.slice(cut)];
-		positions.set(root.id, horiz
-			? { x: root.x, y: anchorBreadthCenter - root.h / 2 }
-			: { x: anchorBreadthCenter - root.w / 2, y: root.y });
-		groups.forEach((group, gi) => {
-			if (!group.length) return;
-			let groupTotal = 0;
-			for (const c of group) groupTotal += extent(c);
-			groupTotal += settings.siblingGap * (group.length - 1);
-			let cursor = anchorBreadthCenter - groupTotal / 2;
-			for (const c of group) {
-				place(c, cursor);
-				cursor += extent(c) + settings.siblingGap;
-			}
-			const signum = gi === 0 ? 1 : -1;
-			const sideCfg = settings.setEdgeSides ? sideDirs[gi] : null;
-			group.forEach((c) => commit(c, 1, signum, sideCfg));
-		});
-	}
+		groups = [{ signum: 1, kids: kids.slice(0, cut) }, { signum: -1, kids: kids.slice(cut) }];
+	} else groups = [{ signum: back ? -1 : 1, kids }];
 
+	const rootStart = horiz ? root.x : root.y;
+	const rootEnd = rootStart + dsz(root);
+	const rootCenter = (horiz ? root.y : root.x) + bsz(root) / 2;
+	const positions = new Map([[root.id, { x: root.x, y: root.y }]]);
+	const sides = new Map();
+
+	for (const g of groups) {
+		if (!g.kids.length) continue;
+		const starts = depthStarts(root, g.kids, childrenOf, dsz, settings.levelGap);
+		for (const b of buildKids(g.kids, starts)) {
+			const d = g.signum > 0 ? rootStart + b.d0 : rootEnd - b.d1;
+			positions.set(b.id, horiz ? { x: d, y: rootCenter + b.b0 } : { x: rootCenter + b.b0, y: d });
+		}
+		if (!settings.setEdgeSides) continue;
+		const cfg = SIDE_BY_DIR[horiz ? (g.signum > 0 ? 'right' : 'left') : (g.signum > 0 ? 'down' : 'up')];
+		const orient = (n) => {
+			// El extremo "padre" siempre sale por el lado de avance.
+			if (n.parentEdge) {
+				sides.set(n.parentEdge.id, n.parentReversed
+					? { fromSide: cfg.to, toSide: cfg.from }
+					: { fromSide: cfg.from, toSide: cfg.to });
+			}
+			childrenOf(n).forEach(orient);
+		};
+		g.kids.forEach(orient);
+	}
 	return { positions, sides };
+}
+
+/**
+ * Cuanto hay que correr un mapa (en el eje transversal) para que ninguna de sus
+ * tarjetas pise a las que ya estan puestas. Se aleja hacia el lado en que ya
+ * estaba y lo justo: si solo se cruzan los rectangulos y no las tarjetas, 0.
+ */
+function clearanceShift(boxes, placed, horiz, margin) {
+	if (!boxes.length || !placed.length) return 0;
+	const lo = (b) => (horiz ? b.y : b.x);
+	const hi = (b) => (horiz ? b.y + b.h : b.x + b.w);
+	const near = (a, b) => (horiz
+		? a.x < b.x + b.w + margin && b.x < a.x + a.w + margin
+		: a.y < b.y + b.h + margin && b.y < a.y + a.h + margin);
+	let shift = 0;
+	let sign = 0;
+	for (let guard = 0; guard < 500; guard++) {
+		let push = 0;
+		for (const a of boxes) {
+			for (const b of placed) {
+				if (!near(a, b) || lo(a) + shift >= hi(b) + margin || hi(a) + shift + margin <= lo(b)) continue;
+				if (!sign) {
+					const mid = (list) => (Math.min(...list.map(lo)) + Math.max(...list.map(hi))) / 2;
+					sign = mid(boxes) >= mid(placed) ? 1 : -1;
+				}
+				push = Math.max(push, sign > 0 ? hi(b) + margin - lo(a) - shift : hi(a) + shift + margin - lo(b));
+			}
+		}
+		if (push <= 0) return shift;
+		shift += sign * push;
+	}
+	return shift;
 }
 
 /** Nodos contenidos dentro de cada grupo (antes de mover nada). */
@@ -1203,8 +1263,9 @@ function layoutBox(positions, sizeOf) {
  * Aplica el layout a una lista de raices y guarda. Devuelve cuantos nodos
  * cambian de lugar.
  *
- * `stack` = true: si dos mapas quedarian encimados, el segundo se corre lo justo
- * para no pisar al primero. Cada mapa queda anclado en su raiz y lo que no es
+ * `stack` = true: si dos mapas quedarian encimados, el segundo se corre para no
+ * pisar al primero. `stack` = 'touch' (la alineacion automatica): lo mismo, pero
+ * solo si se tocan sus tarjetas, y se corre lo justo el mapa mas chico. Cada mapa queda anclado en su raiz y lo que no es
  * parte de ningun mapa no se mueve.
  *
  * Lo que se guarda al terminar la animacion son SOLO las posiciones y los lados
@@ -1226,11 +1287,19 @@ function runLayout(canvas, entries, dir, settings, stack, onDone, bySide) {
 	const finalPos = new Map();
 	const finalSides = new Map();
 	const placed = [];
-	for (const root of entries) {
+	const placedCards = [];
+	const queue = stack === 'touch'
+		? entries.map((e) => [e, subtreeOf(e, true).length]).sort((a, b) => b[1] - a[1]).map((p) => p[0]) : entries;
+	for (const root of queue) {
 		const { positions, sides } = computeLayout(root, dir, settings, bySide);
 		let box = layoutBox(positions, sizeOf);
 		let shift = 0;
-		if (stack && box) {
+		if (stack === 'touch') {
+			const cards = [];
+			positions.forEach((p, id) => { const z = sizeOf.get(id); if (z) cards.push({ x: p.x, y: p.y, w: z.w, h: z.h }); });
+			shift = clearanceShift(cards, placedCards, horiz, 40);
+			for (const c of cards) { if (horiz) c.y += shift; else c.x += shift; placedCards.push(c); }
+		} else if (stack && box) {
 			const m = 40;
 			let guard = 0;
 			let again = true;
@@ -2124,6 +2193,384 @@ const FONT_LEVEL = { '0': 1.35, '1': 1.15, '2': 1, x: 1, g: 1 };
 function nodeFontPx(base, scale, bump) {
 	const s = scale && scale > 0 ? scale : 1;
 	return Math.max(6, ((base || 16) + (Number(bump) || 0)) * s);
+}
+
+/* ------------------------------------------------ cajas a la medida del texto */
+
+/** Lo mas que se puede agrandar la letra desde las opciones o el panel, en px. */
+const FONT_BUMP_MAX = 16;
+
+/**
+ * Ancho minimo y maximo de una caja ajustada al texto, segun su letra: unas
+ * 16 letras "m" de ancho como mucho, para que los renglones largos se partan
+ * como en iThoughts en vez de estirar la caja de punta a punta del mapa.
+ */
+function fitBounds(fontPx) {
+	const px = fontPx > 0 ? fontPx : 16;
+	return {
+		min: Math.round(Math.max(60, px * 3)),
+		max: Math.round(Math.min(1000, Math.max(240, px * 16))),
+	};
+}
+
+/** Tamano de letra con que se esta dibujando una caja (el que le puso el plugin). */
+function cardFontPx(el) {
+	try {
+		const v = parseFloat(el.style.getPropertyValue('--mm-font-px'));
+		return v > 0 ? v : 0;
+	} catch (e) { return 0; }
+}
+
+/**
+ * Mide la caja con el mismo metodo que usa Obsidian al hacer doble clic en un
+ * borde, pero en las dos direcciones: la pone en el ancho maximo, le ajusta el
+ * alto, la angosta todo lo que se pueda sin sumar renglones y le vuelve a
+ * ajustar el alto. Deja la caja como estaba y devuelve el tamano, o null si
+ * el texto no esta dibujado (la caja esta fuera de la pantalla o editandose).
+ */
+function measureCardNative(node, bounds) {
+	const child = node && node.child;
+	const prev = child && child.previewMode && child.previewMode.renderer && child.previewMode.renderer.previewEl;
+	if (!prev || typeof node.onResizeDblclick !== 'function' || typeof node.resize !== 'function') return null;
+	try {
+		if (typeof prev.isShown === 'function' ? !prev.isShown() : !prev.isConnected) return null;
+	} catch (e) { return null; }
+	const w0 = node.width;
+	const h0 = node.height;
+	const evt = { defaultPrevented: false, preventDefault() { /* lo llama Obsidian */ } };
+	const redo = (w, h) => {
+		node.resize({ width: w, height: h });
+		if (typeof node.render === 'function') node.render();
+	};
+	try {
+		redo(bounds.max, h0);
+		node.onResizeDblclick(evt, 'bottom');
+		node.onResizeDblclick(evt, 'right');
+		if (node.width < bounds.min) redo(bounds.min, node.height);
+		node.onResizeDblclick(evt, 'bottom');
+		const w = Math.round(node.width);
+		const h = Math.round(node.height);
+		return w > 0 && h > 0 ? { width: w, height: h } : null;
+	} catch (e) {
+		return null;
+	} finally {
+		try { redo(w0, h0); } catch (e) { /* noop */ }
+	}
+}
+
+const HEADING_SCALE = { 1: 1.6, 2: 1.4, 3: 1.25, 4: 1.1, 5: 1, 6: 1 };
+
+/** Un renglon de markdown como se lee: sin marcas de formato ni de enlaces. */
+function plainLine(raw) {
+	return String(raw)
+		.replace(/^\s{0,3}#{1,6}\s+/, '')
+		.replace(/^\s*>\s?/, '')
+		.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/, '• ')
+		.replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
+		.replace(/\[\[([^\]]*)\]\]/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/(\*\*|__|~~|==|`)/g, '')
+		.replace(/(^|\s)[*_](\S)/g, '$1$2')
+		.replace(/(\S)[*_](?=\s|$)/g, '$1')
+		.trim();
+}
+
+/**
+ * Tamano estimado de una caja de texto, para cuando no se puede medir en
+ * pantalla. `measure(s)` da el ancho de un texto con esa letra. Imita los
+ * margenes de Obsidian: 16 px a cada lado y renglones de 1,5.
+ */
+function estimateCardSize(text, fontPx, bounds, measure) {
+	const px = fontPx > 0 ? fontPx : 16;
+	const padX = 32;
+	const padY = 32;
+	const inner = bounds.max - padX;
+	let widest = 0;
+	let height = 0;
+	let gap = false;
+	for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+		if (!raw.trim()) { if (height) gap = true; continue; }
+		const h = /^\s{0,3}(#{1,6})\s/.exec(raw);
+		const f = h ? (HEADING_SCALE[h[1].length] || 1) : 1;
+		const lineH = px * f * 1.5;
+		if (gap) { height += px; gap = false; }
+		const wide = (s) => measure(s) * f;
+		const s = plainLine(raw);
+		if (wide(s) <= inner) {
+			widest = Math.max(widest, wide(s));
+			height += lineH;
+			continue;
+		}
+		// renglon largo: se parte por palabras, como lo haria la caja
+		let cur = '';
+		const push = (line) => {
+			const w = wide(line);
+			widest = Math.max(widest, Math.min(inner, w));
+			height += lineH * Math.max(1, Math.ceil(w / inner));
+		};
+		for (const word of s.split(/\s+/)) {
+			const probe = cur ? cur + ' ' + word : word;
+			if (!cur || wide(probe) <= inner) cur = probe;
+			else { push(cur); cur = word; }
+		}
+		if (cur) push(cur);
+	}
+	if (!height) height = px * 1.5;
+	return {
+		width: Math.round(Math.min(bounds.max, Math.max(bounds.min, Math.ceil(widest) + padX + 4))),
+		height: Math.round(height + padY),
+	};
+}
+
+let MEASURE_CTX = null;
+
+/** Funcion que mide el ancho de un texto con la letra de esa caja. */
+function textMeasurer(px, el) {
+	let family = '';
+	try { family = getComputedStyle(el || document.body).fontFamily; } catch (e) { /* noop */ }
+	try {
+		if (!MEASURE_CTX) MEASURE_CTX = document.createElement('canvas').getContext('2d');
+		if (MEASURE_CTX) {
+			MEASURE_CTX.font = px + 'px ' + (family || 'sans-serif');
+			return (s) => MEASURE_CTX.measureText(s).width;
+		}
+	} catch (e) { /* noop */ }
+	return (s) => String(s).length * px * 0.55;
+}
+
+/* ------------------------------------------------ letra legible al alejar */
+
+/*
+ * Por debajo del 31 % Obsidian desmonta el contenido de las tarjetas y deja un
+ * bloque gris. Con `legibleZoom` el contenido queda siempre montado y, cuando la
+ * letra se veria mas chica que `legiblePx` en pantalla, la tarjeta muestra su
+ * texto en una etiqueta con letra mas grande: entero si entra, y si no, el
+ * comienzo. No se toca el canvas guardado ni el tamano de las cajas.
+ */
+
+/** La letra puede achicarse hasta este punto con tal de que entre el texto entero. */
+const FAR_SHRINK = 0.78;
+const FAR_LINE = 1.25;
+/** Escalones de zoom por cada vez que se duplica: entre uno y otro no se recalcula nada. */
+const FAR_STEPS = 8;
+/** En pleno zoom, una etiqueta se rehace recien cuando la escala cambio tantas veces. */
+const FAR_SLACK = 1.6;
+
+/** Texto de la etiqueta: sin marcas de formato, sin imagenes, sin renglones vacios. */
+function farText(text) {
+	return String(text || '').slice(0, 1200).split('\n')
+		.filter((l) => !/^\s*(?:```|---+\s*$|\|?[\s:|-]+\|\s*$)/.test(l))
+		.map((l) => plainLine(l.replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, '').replace(/<[^>]+>/g, '')))
+		.filter(Boolean);
+}
+
+/** Ancho de cada palabra, por renglon, con letra de 1 px. */
+function wordWidths(lines, measure1) {
+	return lines.map((l) => l.split(/\s+/).map(measure1));
+}
+
+/** Cuantos renglones ocupa un texto con letra `px` en un ancho dado. */
+function countLines(widths, space, px, inner) {
+	let total = 0;
+	for (const words of widths) {
+		let used = 0;
+		let rows = 1;
+		for (const w0 of words) {
+			const w = w0 * px;
+			if (used && used + space * px + w <= inner) { used += space * px + w; continue; }
+			if (used) rows++;
+			rows += Math.max(0, Math.ceil(w / inner) - 1); // palabra mas larga que la caja: se parte
+			used = Math.min(w, inner);
+		}
+		total += rows;
+	}
+	return total;
+}
+
+/**
+ * Letra y cantidad de renglones de la etiqueta. `min` es el tamano de letra (en
+ * unidades del canvas) que hace falta para que se lea; `natural`, el que tiene
+ * la tarjeta. Devuelve { px, rows, cut }.
+ */
+function farFit(widths, space, box, natural, min) {
+	const innerW = Math.max(10, box.w - box.pad * 2);
+	const rowsAt = (px) => Math.max(1, Math.floor((box.h - box.pad / 2) / (px * FAR_LINE)));
+	// una caja bajita o angosta no puede llevar una letra mas grande que ella
+	const top = Math.max(natural, Math.min(min, box.h / FAR_LINE, innerW / 3));
+	const floor = Math.max(natural, top * FAR_SHRINK);
+	for (let i = 0; i <= 3; i++) {
+		const px = top - (top - floor) * i / 3;
+		const rows = rowsAt(px);
+		if (countLines(widths, space, px, innerW) <= rows) return { px, rows, cut: false };
+	}
+	const px = Math.max(natural, top * 0.88); // si igual se corta, que al menos se vea un poco mas
+	return { px, rows: rowsAt(px), cut: true };
+}
+
+/** Escala redondeada hacia abajo a su escalon, para que la letra nunca quede corta. */
+function farScale(scale) {
+	return Math.pow(2, Math.floor(Math.log2(scale) * FAR_STEPS + 1e-6) / FAR_STEPS);
+}
+
+function canvasScale(canvas) {
+	if (typeof canvas.scale === 'number' && canvas.scale > 0) return canvas.scale;
+	return Math.pow(2, typeof canvas.zoom === 'number' ? canvas.zoom : 0);
+}
+
+/** Saca la etiqueta de una tarjeta. */
+function clearFar(node) {
+	const far = node.mmFar;
+	if (!far) return;
+	far.el.remove();
+	if (far.host) far.host.classList.remove('mm-far-on');
+	delete node.mmFar;
+}
+
+/**
+ * Pone, actualiza o saca la etiqueta de cada tarjeta segun el zoom del momento.
+ * Con `moving` (en pleno zoom) deja como estan las etiquetas que todavia se ven
+ * bien: rehacerlas en cada escalon es lo que traba un mapa grande.
+ */
+function syncFar(canvas, settings, moving) {
+	const scale = farScale(canvasScale(canvas));
+	const target = Math.max(6, Number(settings.legiblePx) || 9);
+	const min = target / scale;
+	const base = baseFontSize();
+	// con la letra mas chica posible todavia se lee: no hay nada que mirar
+	if (!canvas.mmFarActive && Math.min(base, 12) >= min) return;
+	let active = false;
+	canvas.nodes.forEach((node) => {
+		const host = node.contentEl;
+		if (!host || typeof node.text !== 'string') return;
+		const el = node.nodeEl;
+		const natural = cardFontPx(el) || base;
+		if (natural >= min || node.isEditing || !el.parentNode) { clearFar(node); return; }
+		let far = node.mmFar;
+		if (moving && far && far.el.parentNode === host && scale > far.scale / FAR_SLACK && scale < far.scale * FAR_SLACK) { active = true; return; }
+		if (far && far.scale === scale && far.text === node.text && far.w === node.width && far.h === node.height
+			&& far.natural === natural && far.target === target && far.el.parentNode === host) { active = true; return; }
+		if (!far || far.text !== node.text) {
+			clearFar(node);
+			const lines = hasMedia(host) ? [] : farText(node.text);
+			if (!lines.length) return; // solo una imagen, o nada: queda como esta
+			const m = textMeasurer(100, host);
+			const outer = document.createElement('div');
+			outer.className = 'mm-far';
+			const inner = document.createElement('div');
+			inner.className = 'mm-far-text';
+			outer.appendChild(inner);
+			far = { el: outer, inner, text: node.text, lines, widths: wordWidths(lines, (s) => m(s) / 100), space: m(' ') / 100 };
+			node.mmFar = far;
+		}
+		const pad = Math.min(16, node.width * 0.05);
+		const fit = farFit(far.widths, far.space, { w: node.width, h: node.height, pad }, natural, min);
+		const label = far.lines.join(fit.cut ? ' ' : '\n');
+		if (far.inner.textContent !== label) far.inner.textContent = label;
+		// en un solo renglon se corta por letra, no por palabra: aprovecha todo el ancho
+		far.inner.classList.toggle('mm-far-one', fit.cut && fit.rows === 1);
+		far.el.style.setProperty('--mm-far-px', fit.px.toFixed(1) + 'px');
+		far.el.style.setProperty('--mm-far-rows', String(fit.rows));
+		far.el.style.setProperty('--mm-far-pad', pad.toFixed(1) + 'px');
+		Object.assign(far, { scale, w: node.width, h: node.height, natural, target, host });
+		if (far.el.parentNode !== host) host.appendChild(far.el);
+		host.classList.add('mm-far-on');
+		active = true;
+	});
+	canvas.mmFarActive = active;
+}
+
+/** Monta (o desmonta) el contenido de las tarjetas segun el umbral vigente. */
+function refreshBreakpoint(canvas) {
+	canvas.nodes.forEach((node) => {
+		try {
+			if (typeof node.updateBreakpoint === 'function') node.updateBreakpoint(canvas.zoom > canvas.zoomBreakpoint || node.isEditing);
+		} catch (e) { /* noop */ }
+	});
+}
+
+/**
+ * Mantiene legible un canvas al alejar. El umbral de Obsidian es un getter de la
+ * clase; se tapa solo en este canvas, asi al soltarlo todo vuelve a como estaba.
+ * El estilo del lienzo cambia en cada cuadro de zoom: mirarlo permite poner las
+ * etiquetas en el mismo cuadro, sin esperar a un reloj.
+ */
+function keepLegible(plugin, canvas) {
+	if (!canvas || !canvas.canvasEl || !canvas.nodes || plugin.legible.has(canvas)) return;
+	Object.defineProperty(canvas, 'zoomBreakpoint', { value: -Infinity, configurable: true, writable: true });
+	const sync = (moving) => { try { syncFar(canvas, plugin.settings, moving === true); } catch (e) { console.error('[Othoughts] far labels failed', e); } };
+	let observer = null;
+	if (typeof MutationObserver === 'function') {
+		let settle = 0;
+		observer = new MutationObserver(() => {
+			sync(true);
+			window.clearTimeout(settle);
+			settle = window.setTimeout(() => { if (plugin.legible.has(canvas)) sync(); }, 90);
+		});
+		observer.observe(canvas.canvasEl, { attributes: true, attributeFilter: ['style'] });
+	}
+	plugin.legible.set(canvas, { sync, observer });
+	if (canvas.wrapperEl) canvas.wrapperEl.classList.add('mm-legible');
+	refreshBreakpoint(canvas);
+	sync();
+}
+
+function releaseLegible(plugin, canvas) {
+	const held = plugin.legible.get(canvas);
+	if (!held) return;
+	plugin.legible.delete(canvas);
+	if (held.observer) held.observer.disconnect();
+	delete canvas.zoomBreakpoint;
+	delete canvas.mmFarActive;
+	canvas.nodes.forEach(clearFar);
+	if (canvas.wrapperEl) canvas.wrapperEl.classList.remove('mm-legible');
+	refreshBreakpoint(canvas);
+}
+
+/**
+ * Que punto de la caja se queda quieto al cambiarle el tamano: el lado que da
+ * a su madre (asi la flecha no se despega) y el medio en la otra direccion.
+ */
+function fitAnchor(dir, signum, isRoot) {
+	if (isRoot) return { x: 'center', y: 'center' };
+	const horiz = !(dir === 'down' || dir === 'up' || dir === 'both-v');
+	if (horiz) return { x: signum < 0 ? 'end' : 'start', y: 'center' };
+	return { x: 'center', y: signum < 0 ? 'end' : 'start' };
+}
+
+function anchoredRect(old, size, anchor) {
+	const pos = (start, len, nuevo, a) => (a === 'end' ? start + len - nuevo : a === 'center' ? start + (len - nuevo) / 2 : start);
+	return {
+		x: Math.round(pos(old.x, old.width, size.width, anchor.x)),
+		y: Math.round(pos(old.y, old.height, size.height, anchor.y)),
+		width: Math.round(size.width),
+		height: Math.round(size.height),
+	};
+}
+
+/**
+ * Cuanto alto le falta a una caja mientras se escribe en ella: lo que el
+ * editor ya no muestra sin desplazarse. 0 si entra o si no se puede saber.
+ */
+function editorOverflow(node) {
+	try {
+		const root = node && node.nodeEl;
+		if (!root || typeof root.querySelector !== 'function') return 0;
+		const sc = root.querySelector('.cm-scroller');
+		if (!sc) return 0;
+		const box = root.querySelector('.canvas-node-content');
+		const own = (sc.scrollHeight || 0) - (sc.clientHeight || 0);
+		const outer = box ? (sc.scrollHeight || 0) - (box.clientHeight || 0) : 0;
+		return Math.max(0, own, outer);
+	} catch (e) { return 0; }
+}
+
+/** Se puede ajustar esta caja a su texto? Solo tarjetas de texto, sin imagenes. */
+function fittable(node) {
+	const d = safeData(node);
+	if (!d || d.type !== 'text') return false;
+	const text = String(d.text || '');
+	if (!text.trim() || /!\[/.test(text)) return false;
+	return !(node.nodeEl && hasMedia(node.nodeEl));
 }
 
 /** Punto de abajo a la izquierda: estira caja y letra a la vez. */
@@ -3061,6 +3508,7 @@ class CanvasMindmapTools extends Plugin {
 		this.scopePatches = [];
 		this.linkSignatures = new WeakMap();
 		this.curvePatch = null;
+		this.legible = new Map();          // canvas -> lo que lo mantiene legible al alejar
 		this.lockedSnapshots = new Set();  // instantaneas ya trabadas en esta sesion
 		this.snapshotChecks = new Map();   // ruta -> cuando volver a mirar si toca una automatica
 		this.snapshotBusy = new Set();
@@ -3084,6 +3532,8 @@ class CanvasMindmapTools extends Plugin {
 				} catch (e) { /* noop */ }
 			}
 			syncDecorations(canvas, this.settings, this);
+			this.syncLegible();
+			if (canvas) this.watchEditing(canvas);
 		}, 400));
 		this.registerInterval(window.setInterval(() => {
 			const canvas = getCanvas(this.app);
@@ -3092,7 +3542,10 @@ class CanvasMindmapTools extends Plugin {
 			this.updateToolPanel(canvas);
 		}, 150));
 		this.registerEvent(this.app.workspace.on('layout-change', () => {
-			window.setTimeout(() => syncDecorations(getCanvas(this.app), this.settings, this), 50);
+			window.setTimeout(() => {
+				syncDecorations(getCanvas(this.app), this.settings, this);
+				this.syncLegible();
+			}, 50);
 		}));
 		this.registerView(OUTLINE_VIEW, (leaf) => new OutlineView(leaf, this));
 		this.registerView(SNAPSHOTS_VIEW, (leaf) => new SnapshotsView(leaf, this));
@@ -3107,6 +3560,9 @@ class CanvasMindmapTools extends Plugin {
 		this.registerDomEvent(window, 'keydown', (evt) => this.onEscapeKey(evt), true);
 		this.registerDomEvent(window, 'keydown', (evt) => this.onAltEnter(evt), true);
 		this.registerDomEvent(document, 'focusin', (evt) => this.onFocusIn(evt), true);
+		this.registerDomEvent(document, 'dblclick', (evt) => this.onEdgeDoubleClick(evt), true);
+		this.registerDomEvent(document, 'input', () => this.scheduleLiveFit(), true);
+		this.registerEvent(this.app.workspace.on('editor-change', () => this.scheduleLiveFit()));
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.onFileRenamed(file, oldPath)));
 		this.addCommands();
 		this.registerMenus();
@@ -3116,6 +3572,7 @@ class CanvasMindmapTools extends Plugin {
 	onunload() {
 		if (this.branchDrag) this.branchDrag.destroy();
 		this.releaseScopes();
+		for (const canvas of Array.from(this.legible.keys())) releaseLegible(this, canvas);
 		if (this.curvePatch) {
 			removeCurvePatch(this);
 			for (const leaf of this.app.workspace.getLeavesOfType('canvas')) redrawEdges(leaf.view && leaf.view.canvas);
@@ -3212,7 +3669,7 @@ class CanvasMindmapTools extends Plugin {
 		const graph = buildGraph(canvas, this.settings);
 		const entries = graph.roots.filter((r) => r.children.length);
 		if (!entries.length) return false;
-		runLayout(canvas, entries, st.dir, this.settings, false, null, true);
+		runLayout(canvas, entries, st.dir, this.settings, 'touch', null, true);
 		return true;
 	}
 
@@ -4314,9 +4771,9 @@ class CanvasMindmapTools extends Plugin {
 		if (btn) btn.click();
 	}
 
-	/** px de mas para la letra de los nodos (0 a 6). */
+	/** px de mas para la letra de los nodos (0 a FONT_BUMP_MAX). */
 	setFontBump(px) {
-		const v = Math.max(0, Math.min(6, Math.round((Number(px) || 0) * 2) / 2));
+		const v = Math.max(0, Math.min(FONT_BUMP_MAX, Math.round((Number(px) || 0) * 2) / 2));
 		this.settings.fontBump = v;
 		this.saveSettings();
 		const canvas = getCanvas(this.app);
@@ -4368,6 +4825,32 @@ class CanvasMindmapTools extends Plugin {
 		if (el.getAttribute('title') !== tip) {
 			el.setAttribute('title', tip);
 			el.setAttribute('aria-label', tip);
+		}
+	}
+
+	/* ---------------- letra legible al alejar ---------------- */
+
+	/** Mantiene legibles todos los canvas abiertos (tambien los que no tienen el foco). */
+	syncLegible() {
+		const open = new Set();
+		if (this.settings.legibleZoom) {
+			for (const leaf of this.app.workspace.getLeavesOfType('canvas')) {
+				const canvas = leaf.view && leaf.view.canvas;
+				if (canvas) open.add(canvas);
+			}
+		}
+		for (const canvas of Array.from(this.legible.keys())) if (!open.has(canvas)) releaseLegible(this, canvas);
+		for (const canvas of open) {
+			keepLegible(this, canvas);
+			const held = this.legible.get(canvas);
+			if (held) held.sync(typeof canvas.tZoom === 'number' && Math.abs(canvas.tZoom - canvas.zoom) > 0.01);
+			// si empezas a escribir desde muy lejos, la vista se acerca a esa tarjeta
+			const ed = editingNode(canvas);
+			if (held && (ed ? ed.id : null) !== held.editing) {
+				held.editing = ed ? ed.id : null;
+				const px = ed ? (cardFontPx(ed.nodeEl) || baseFontSize()) * canvasScale(canvas) : Infinity;
+				if (px < this.settings.legiblePx) this.ensureReadable(canvas, ed, true);
+			}
 		}
 	}
 
@@ -4630,6 +5113,180 @@ class CanvasMindmapTools extends Plugin {
 		const again = entries.map((e) => fresh.nodes.get(e.id)).filter(Boolean);
 		runLayout(canvas, again, st.dir, this.settings, false, null, true);
 		new Notice(t('Size evened out on {n} cards ({w} x {h}).', { n: nodes.length, w: Math.round(w), h: Math.round(h) }));
+	}
+
+	/**
+	 * Ajusta cajas al tamano de su texto, en ancho y en alto. Devuelve cuantas
+	 * cambiaron. Con { onlyMeasured: true } no estima: deja en `pending` las que
+	 * no se pudieron medir en pantalla (para reintentar en un momento).
+	 */
+	fitCards(canvas, ids, opts) {
+		const options = opts || {};
+		if (!canvas || canvas.readonly) return 0;
+		const graph = buildGraph(canvas, this.settings);
+		const st = this.mapState(canvas);
+		const sides = branchSides(graph, st.dir);
+		const base = baseFontSize();
+		let changed = 0;
+		for (const id of ids) {
+			const node = canvas.nodes.get(id);
+			if (!node || node.isEditing || !fittable(node)) continue;
+			const d = safeData(node);
+			const el = node.nodeEl;
+			const px = cardFontPx(el) || nodeFontPx(base, Number(d[FONT_KEY]) || 1, this.settings.fontBump);
+			const bounds = fitBounds(px);
+			clearFar(node); // de lejos el contenido no tiene medidas
+			let size = measureCardNative(node, bounds);
+			if (!size) {
+				if (options.onlyMeasured) { if (options.pending) options.pending.push(id); continue; }
+				size = estimateCardSize(d.text, px, bounds, textMeasurer(px, el));
+			}
+			if (Math.abs(size.width - node.width) < 2 && Math.abs(size.height - node.height) < 2) continue;
+			const entry = graph.nodes.get(id);
+			const isRoot = !entry || !entry.parent;
+			const rect = anchoredRect(node, size, fitAnchor(st.dir, sides.get(id) || 1, isRoot));
+			try {
+				if (typeof node.moveAndResize === 'function') node.moveAndResize(rect);
+				else Object.assign(node, rect);
+				changed++;
+			} catch (e) { /* noop */ }
+		}
+		if (changed) {
+			try { canvas.requestSave(); } catch (e) { /* noop */ }
+			if (options.relayout !== false) this.autoRelayout(canvas, 'collapse');
+		}
+		return changed;
+	}
+
+	/** Comando y menu: las cajas elegidas, o todas las del mapa. */
+	fitToText(scope) {
+		const canvas = this.requireCanvas();
+		if (!canvas) return;
+		let ids;
+		if (scope === 'map') {
+			const graph = buildGraph(canvas, this.settings);
+			ids = [];
+			graph.nodes.forEach((n) => { if (n.parent || n.children.length) ids.push(n.id); });
+			if (!ids.length) canvas.nodes.forEach((n) => ids.push(n.id));
+		} else {
+			ids = selectedNodes(canvas).map((n) => n.id);
+			if (!ids.length) { new Notice(t('Select at least one card.')); return; }
+		}
+		const n = this.fitCards(canvas, ids);
+		new Notice(n ? t('Fitted to their text: {n} cards.', { n }) : t('The cards already fit their text.'));
+	}
+
+	/**
+	 * Mira que caja se esta editando. Mientras escribis en una tarjeta de un
+	 * mapa, la caja crece con el texto; cuando dejas de editarla, se ajusta
+	 * justo a lo que escribiste (tambien se achica si borraste).
+	 */
+	watchEditing(canvas) {
+		if (!this.settings.fitToText || !canvas || canvas.readonly) { this.editWatch = null; return; }
+		const ed = editingNode(canvas);
+		const prev = this.editWatch;
+		if (prev && (!ed || ed.id !== prev.id || prev.canvas !== canvas)) {
+			this.editWatch = null;
+			const node = prev.canvas.nodes.get(prev.id);
+			const d = node && safeData(node);
+			if (d && (d.text !== prev.text || prev.grew)) this.fitAfterEdit(prev.canvas, prev.id, prev.grew);
+		}
+		if (ed && !this.editWatch) {
+			const d = safeData(ed);
+			const text = d ? d.text : '';
+			this.editWatch = { canvas, id: ed.id, text, live: text, grew: false };
+		}
+		if (ed && this.editWatch) this.growWhileTyping(canvas, ed);
+	}
+
+	/** La caja que estas escribiendo crece para que el texto entre (nunca se achica mientras escribis). */
+	growWhileTyping(canvas, node) {
+		const w = this.editWatch;
+		if (!w || w.inMap === false || !node.isEditing) return;
+		if (w.inMap === undefined) {
+			const graph = buildGraph(canvas, this.settings);
+			const entry = graph.nodes.get(node.id);
+			w.inMap = !!(entry && (entry.parent || entry.children.length));
+			if (!w.inMap) return; // una tarjeta suelta queda como esta
+			const st = this.mapState(canvas);
+			w.anchor = fitAnchor(st.dir, branchSides(graph, st.dir).get(node.id) || 1, !entry.parent);
+		}
+		const d = safeData(node);
+		if (!d || d.type !== 'text') return;
+		const text = String(d.text || '');
+		if (/!\[/.test(text) || (node.nodeEl && hasMedia(node.nodeEl))) return;
+		const grow = (width, height) => {
+			if (width <= node.width + 1 && height <= node.height + 1) return;
+			const rect = anchoredRect(node, { width: Math.max(width, node.width), height: Math.max(height, node.height) }, w.anchor);
+			try {
+				if (typeof node.moveAndResize === 'function') node.moveAndResize(rect);
+				else Object.assign(node, rect);
+				w.grew = true;
+				canvas.requestSave();
+			} catch (e) { /* noop */ }
+		};
+		if (text !== w.live) {
+			w.live = text;
+			if (text.trim()) {
+				const px = cardFontPx(node.nodeEl) || nodeFontPx(baseFontSize(), Number(d[FONT_KEY]) || 1, this.settings.fontBump);
+				const size = estimateCardSize(text, px, fitBounds(px), textMeasurer(px, node.nodeEl));
+				grow(size.width, size.height);
+			}
+		}
+		// lo que de verdad no entra en el editor (la estimacion puede quedarse corta)
+		const extra = editorOverflow(node);
+		if (extra > 1) grow(node.width, node.height + Math.ceil(extra));
+	}
+
+	/** Despues de escribir, en cuanto se puede: lo que se teclea se ve enseguida. */
+	scheduleLiveFit() {
+		if (!this.settings.fitToText || this.liveFitTimer) return;
+		this.liveFitTimer = window.setTimeout(() => {
+			this.liveFitTimer = null;
+			const canvas = getCanvas(this.app);
+			if (canvas) this.watchEditing(canvas);
+		}, 80);
+	}
+
+	fitAfterEdit(canvas, id, grew) {
+		const entry = buildGraph(canvas, this.settings).nodes.get(id);
+		if (!entry || (!entry.parent && !entry.children.length)) return; // una tarjeta suelta queda como esta
+		let tries = 0;
+		let changed = 0;
+		let confirmed = false;
+		const go = () => {
+			tries++;
+			const pending = [];
+			// el texto nuevo tarda un momento en dibujarse: se mide cuando aparece,
+			// y se vuelve a medir un poco despues por si se midio el texto viejo
+			changed += this.fitCards(canvas, [id], { onlyMeasured: tries < 8, pending, relayout: false });
+			if (pending.length) { window.setTimeout(go, 100); return; }
+			if (!confirmed) { confirmed = true; window.setTimeout(go, 400); return; }
+			// si estas escribiendo en otra tarjeta, el mapa se reacomoda cuando termines
+			if ((changed || grew) && !editingNode(canvas)) this.autoRelayout(canvas, 'collapse');
+		};
+		window.setTimeout(go, 120);
+	}
+
+	/**
+	 * Doble clic en un borde de una caja: Obsidian solo ajusta el alto (abajo)
+	 * o solo angosta (a la derecha). Aca se ajusta a lo ancho y a lo alto.
+	 */
+	onEdgeDoubleClick(evt) {
+		if (!this.settings.fitToText) return;
+		const target = evt.target;
+		if (!target || typeof target.closest !== 'function') return;
+		const resizer = target.closest('.canvas-node-resizer');
+		if (!resizer || ['top', 'right', 'bottom', 'left'].indexOf(resizer.getAttribute('data-resize')) === -1) return;
+		const canvas = getCanvas(this.app);
+		if (!canvas || canvas.readonly || !(canvas.wrapperEl && canvas.wrapperEl.contains(resizer))) return;
+		const ids = selectedNodes(canvas).filter((n) => fittable(n)).map((n) => n.id);
+		if (!ids.length) return; // una imagen o un archivo: lo que haga Obsidian
+		evt.preventDefault();
+		evt.stopPropagation();
+		if (typeof evt.stopImmediatePropagation === 'function') evt.stopImmediatePropagation();
+		this.prepare(canvas);
+		this.fitCards(canvas, ids);
 	}
 
 	/** Deja a la vista solo los primeros `level` niveles del mapa. */
@@ -5213,6 +5870,8 @@ class CanvasMindmapTools extends Plugin {
 		this.canvasCommand('sort-asc', t('Sort children from A to Z'), () => this.sortSiblings(false));
 		this.canvasCommand('sort-desc', t('Sort children from Z to A'), () => this.sortSiblings(true));
 		this.canvasCommand('equalize', t('Even out the card sizes in the branch'), () => this.equalizeSize());
+		this.canvasCommand('fit-to-text', t('Fit the selected cards to their text'), () => this.fitToText('selection'));
+		this.canvasCommand('fit-map-to-text', t('Fit every card of the map to its text'), () => this.fitToText('map'));
 		ALIGN_MODES.forEach((mode) => {
 			this.canvasCommand('align-' + mode, t('Automatic alignment: {mode}', { mode: ALIGN_LABEL[mode] }),
 				() => this.setAlignMode(mode));
@@ -5304,7 +5963,9 @@ class CanvasMindmapTools extends Plugin {
 	/* ---------------- menus contextuales ---------------- */
 
 	/** Menu de mapa mental para uno o varios nodos. Lo usan el clic derecho
-	 *  sobre un nodo y el clic derecho sobre una seleccion. */
+	 *  sobre un nodo y el clic derecho sobre una seleccion. Muestra solo lo que
+	 *  sirve para esa tarjeta: a la vista, lo de todos los dias; el resto, en dos
+	 *  submenus. El aspecto del mapa vive en el panel de herramientas. */
 	buildBranchMenu(menu, nodes) {
 		const canvas = getCanvas(this.app);
 		if (!canvas) return;
@@ -5314,123 +5975,74 @@ class CanvasMindmapTools extends Plugin {
 		const many = entries.length > 1;
 		const suffix = many ? ' (' + entries.length + ')' : '';
 		const first = entries[0];
-		const collapsed = first.collapsed;
-		const hidden = collapsed && first.data[PAYLOAD_KEY] && Array.isArray(first.data[PAYLOAD_KEY].nodes)
-			? first.data[PAYLOAD_KEY].nodes.length : 0;
 		const st = this.mapState(canvas);
 		const add = (m, title, icon, fn) => m.addItem((i) => i.setTitle(title).setIcon(icon).onClick(fn));
+		const onThese = (fn) => () => { selectNodes(canvas, nodes); fn(); };
+		const branchy = entries.some((e) => e.collapsed || e.children.length);
+		const open = entries.some((e) => !e.collapsed && e.children.length);
 
 		menu.addSeparator();
 
-		// --- colapsar -------------------------------------------------
-		if (collapsed) {
-			add(menu, (hidden ? t('Expand branch ({n} cards)', { n: hidden }) : t('Expand branch')) + suffix,
-				'chevrons-up-down', () => this.toggleCollapse(many ? null : nodes[0]));
-		} else {
-			const count = countDescendants(first);
-			add(menu, t('Collapse branch') + (count ? ' (' + count + ')' : '') + suffix,
-				'chevrons-down-up', () => this.toggleCollapse(many ? null : nodes[0]));
+		// --- a la vista -------------------------------------------------
+		if (branchy) {
+			if (first.collapsed) {
+				const payload = first.data[PAYLOAD_KEY];
+				const hidden = payload && Array.isArray(payload.nodes) ? payload.nodes.length : 0;
+				add(menu, (hidden && !many ? t('Expand branch ({n} cards)', { n: hidden }) : t('Expand branch')) + suffix,
+					'chevrons-up-down', () => this.toggleCollapse(many ? null : nodes[0]));
+			} else {
+				const count = countDescendants(first);
+				add(menu, t('Collapse branch') + (count && !many ? ' (' + count + ')' : '') + suffix,
+					'chevrons-down-up', () => this.toggleCollapse(many ? null : nodes[0]));
+			}
 		}
-		subMenu(menu, t('Show only...'), 'list-ordered', (m, pre) => {
-			for (let lvl = 1; lvl <= 4; lvl++) {
-				add(m, pre + (lvl === 1 ? t('1 level') : t('{n} levels', { n: lvl })), 'list-ordered', () => this.collapseToLevel(lvl));
-			}
-			m.addSeparator();
-			add(m, pre + t('The whole map'), 'unfold-vertical', () => this.expandAll());
-		});
-
-		// --- color ----------------------------------------------------
-		menu.addSeparator();
-		subMenu(menu, t('Branch color') + suffix, 'paint-bucket', (m, pre) => {
-			for (const c of CANVAS_COLORS) {
+		if (open) add(menu, t('Arrange the branch') + suffix, 'layout-dashboard', onThese(() => this.layout(st.dir)));
+		if (branchy || first.parent) {
+			subMenu(menu, t('Branch color') + suffix, 'paint-bucket', (m, pre) => {
+				for (const c of CANVAS_COLORS) {
+					m.addItem((i) => {
+						i.setTitle(pre + c.label).setIcon('circle');
+						if (!many) i.setChecked(first.data.color === c.id);
+						i.onClick(() => this.colorBranch(c.id, nodes));
+					});
+				}
+				m.addSeparator();
 				m.addItem((i) => {
-					i.setTitle(pre + c.label).setIcon('circle');
-					if (!many) i.setChecked(first.data.color === c.id);
-					i.onClick(() => this.colorBranch(c.id, nodes));
-				});
-			}
-			m.addSeparator();
-			m.addItem((i) => {
-				i.setTitle(pre + t('No color')).setIcon('circle-slash');
-				if (!many) i.setChecked(!first.data.color);
-				i.onClick(() => this.colorBranch(null, nodes));
-			});
-		});
-		add(menu, t('One color per main branch'), 'wand', () => this.autoColorBranches());
-		subMenu(menu, t('Canvas background: {name}', { name: BACKGROUNDS[this.backgroundOf(canvas)].label }), 'image', (m, pre) => {
-			for (const k of Object.keys(BACKGROUNDS)) {
-				m.addItem((i) => {
-					i.setTitle(pre + BACKGROUNDS[k].label + ' — ' + BACKGROUNDS[k].hint);
-					i.setIcon('image');
-					i.setChecked(this.backgroundOf(canvas) === k);
-					i.onClick(() => this.setBackground(k));
-				});
-			}
-		});
-		subMenu(menu, t('Map style: {name}', { name: THEMES[this.themeOf(canvas)].label }), 'paint-bucket', (m, pre) => {
-			for (const k of Object.keys(THEMES)) {
-				m.addItem((i) => {
-					i.setTitle(pre + THEMES[k].label + ' \u2014 ' + THEMES[k].hint);
-					i.setIcon('paint-bucket');
-					i.setChecked(this.themeOf(canvas) === k);
-					i.onClick(() => this.setTheme(k));
-				});
-			}
-		});
-
-		// --- organizacion ---------------------------------------------
-		menu.addSeparator();
-		subMenu(menu, t('Arrange the branch') + suffix, 'layout-dashboard', (m, pre) => {
-			Object.keys(DIRECTIONS).forEach((dir) => {
-				m.addItem((i) => {
-					i.setTitle(pre + DIRECTIONS[dir]).setIcon('layout-dashboard');
-					i.setChecked(st.dir === dir);
-					i.onClick(() => this.layout(dir));
+					i.setTitle(pre + t('No color')).setIcon('circle-slash');
+					if (!many) i.setChecked(!first.data.color);
+					i.onClick(() => this.colorBranch(null, nodes));
 				});
 			});
-			m.addSeparator();
-			add(m, pre + t('Arrange the whole canvas'), 'layout-grid', () => this.layout(st.dir, true));
-		});
-		subMenu(menu, t('Automatic alignment: {mode}', { mode: ALIGN_LABEL[st.mode] }), ALIGN_ICON[st.mode], (m, pre) => {
-			for (const mode of ALIGN_MODES) {
-				m.addItem((i) => {
-					i.setTitle(pre + ALIGN_LABEL[mode] + ' — ' + ALIGN_HINT[mode]);
-					i.setIcon(ALIGN_ICON[mode]);
-					i.setChecked(st.mode === mode);
-					i.onClick(() => this.setAlignMode(mode));
-				});
-			}
-			m.addSeparator();
-			add(m, pre + t('Rearrange everything now'), 'layout-grid', () => this.layout(st.dir, true));
-		});
-		subMenu(menu, t('Sort children'), 'arrow-down-narrow-wide', (m, pre) => {
-			add(m, pre + t('From A to Z'), 'arrow-down-narrow-wide', () => this.sortSiblings(false));
-			add(m, pre + t('From Z to A'), 'arrow-up-narrow-wide', () => this.sortSiblings(true));
-		});
-		add(menu, t('Even out the card sizes in the branch') + suffix, 'stretch-horizontal', () => this.equalizeSize());
+		}
 
-		// --- navegacion -----------------------------------------------
-		menu.addSeparator();
-		add(menu, t('Select the whole branch'), 'box-select', () => {
-			selectNodes(canvas, nodes);
-			this.selectBranch();
-		});
-		add(menu, t('Focus the branch'), 'zoom-in', () => {
-			selectNodes(canvas, nodes);
-			this.focusBranch();
-		});
+		// --- lo demas de esta tarjeta -----------------------------------
+		if (open) {
+			subMenu(menu, t('More for this branch') + suffix, 'git-branch', (m, pre) => {
+				add(m, pre + t('Focus the branch'), 'zoom-in', onThese(() => this.focusBranch()));
+				add(m, pre + t('Select the whole branch'), 'box-select', onThese(() => this.selectBranch()));
+				m.addSeparator();
+				add(m, pre + t('Fit to the text'), 'scan-text', onThese(() => this.fitToText('selection')));
+				add(m, pre + t('Even out the card sizes in the branch'), 'stretch-horizontal', onThese(() => this.equalizeSize()));
+				m.addSeparator();
+				add(m, pre + t('Sort children from A to Z'), 'arrow-down-narrow-wide', onThese(() => this.sortSiblings(false)));
+				add(m, pre + t('Sort children from Z to A'), 'arrow-up-narrow-wide', onThese(() => this.sortSiblings(true)));
+			});
+		} else add(menu, t('Fit to the text') + suffix, 'scan-text', onThese(() => this.fitToText('selection')));
 
-		// --- todo el mapa ---------------------------------------------
+		// --- todo el mapa -----------------------------------------------
 		subMenu(menu, t('The whole map'), 'git-fork', (m, pre) => {
-			add(m, pre + t('Collapse all branches'), 'fold-vertical', () => this.collapseAll());
-			add(m, pre + t('Expand all branches'), 'unfold-vertical', () => this.expandAll());
 			add(m, pre + t('Arrange the whole canvas'), 'layout-grid', () => this.layout(st.dir, true));
+			add(m, pre + t('One color per main branch'), 'wand', () => this.autoColorBranches());
+			add(m, pre + t('Fit every card to its text'), 'scan-text', () => this.fitToText('map'));
+			m.addSeparator();
+			add(m, pre + t('Expand all branches'), 'unfold-vertical', () => this.expandAll());
+			for (let lvl = 1; lvl <= 3; lvl++) {
+				add(m, pre + (lvl === 1 ? t('Show only 1 level') : t('Show only {n} levels', { n: lvl })), 'list-ordered', () => this.collapseToLevel(lvl));
+			}
 			m.addSeparator();
 			add(m, pre + t('See the map as an outline'), 'list-tree', () => this.openOutline());
-			add(m, pre + t('Restore lost collapsed branches'), 'rotate-ccw', () => this.restoreLost());
-			m.addSeparator();
-			add(m, pre + t('Take a snapshot of the map'), 'history', () => this.takeSnapshotFromUi());
-			add(m, pre + t('Open the map history'), 'history', () => this.openSnapshotHistory());
+			add(m, pre + t('Map history'), 'history', () => this.openSnapshotHistory());
+			add(m, pre + t('Style, background and alignment...'), 'settings', () => this.openToolPanel());
 		});
 	}
 
@@ -5602,7 +6214,7 @@ class MindmapSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName(t('Default automatic alignment'))
-			.setDesc(t('How much each canvas rearranges itself to begin with. You can change it per map from the context menu.'))
+			.setDesc(t('How much each canvas rearranges itself to begin with. You can change it per map from the tools button.'))
 			.addDropdown((dd) => {
 				ALIGN_MODES.forEach((m) => dd.addOption(m, ALIGN_LABEL[m] + ' — ' + ALIGN_HINT[m]));
 				dd.setValue(this.plugin.settings.defaultAlign);
@@ -5653,26 +6265,22 @@ class MindmapSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName(t('Card text size'))
 			.setDesc(t('Extra pixels for the text inside cards, on top of the font size of your theme. 0 leaves it as Obsidian draws it.'))
-			.addSlider((sl) => sl.setLimits(0, 6, 0.5)
+			.addSlider((sl) => sl.setLimits(0, FONT_BUMP_MAX, 0.5)
 				.setValue(Number(this.plugin.settings.fontBump) || 0)
 				.setDynamicTooltip()
-				.onChange(async (v) => {
-					this.plugin.settings.fontBump = v;
-					await this.plugin.saveSettings();
-					const canvas = getCanvas(this.app);
-					if (canvas) syncDecorations(canvas, this.plugin.settings, this.plugin);
-				}));
+				.onChange((v) => { this.plugin.setFontBump(v); }));
 
 		new Setting(containerEl)
 			.setName(t('Larger text for the root and main branches'))
 			.setDesc(t('Like iThoughts styles, which use one text size per level. Kept moderate here (root 1.35, main branches 1.15) so that text does not overflow the cards.'))
 			.addToggle((t) => t.setValue(this.plugin.settings.fontLevels)
-				.onChange(async (v) => {
-					this.plugin.settings.fontLevels = v;
-					await this.plugin.saveSettings();
-					const canvas = getCanvas(this.app);
-					if (canvas) syncDecorations(canvas, this.plugin.settings, this.plugin);
-				}));
+				.onChange((v) => { this.plugin.setFontLevels(v); }));
+
+		new Setting(containerEl)
+			.setName(t('Cards fit their text'))
+			.setDesc(t('While you type in a card of a map it grows with the text, and when you finish it takes the width and height its text needs. Double-clicking any edge of a card fits it too. Long lines wrap instead of stretching the card.'))
+			.addToggle((t) => t.setValue(this.plugin.settings.fitToText)
+				.onChange(async (v) => { this.plugin.settings.fitToText = v; await this.plugin.saveSettings(); }));
 
 		new Setting(containerEl)
 			.setName(t('Tools button on the canvas'))
@@ -5700,6 +6308,20 @@ class MindmapSettingTab extends PluginSettingTab {
 				dd.setValue(String(this.plugin.settings.openZoom));
 				dd.onChange(async (v) => { this.plugin.settings.openZoom = Number(v); await this.plugin.saveSettings(); });
 			});
+
+		new Setting(containerEl)
+			.setName(t('Keep the text readable when zooming out'))
+			.setDesc(t('Obsidian replaces the text with gray blocks when you zoom out. With this on, each card keeps showing its text, in larger letters as you move away; if it does not all fit, you see the beginning.'))
+			.addToggle((tg) => tg.setValue(this.plugin.settings.legibleZoom)
+				.onChange(async (v) => { this.plugin.settings.legibleZoom = v; this.plugin.syncLegible(); await this.plugin.saveSettings(); }));
+
+		new Setting(containerEl)
+			.setName(t('Smallest text when zooming out'))
+			.setDesc(t('Size on screen, in pixels. Larger is easier to read, but less of each text fits.'))
+			.addSlider((sl) => sl.setLimits(7, 14, 1)
+				.setValue(this.plugin.settings.legiblePx)
+				.setDynamicTooltip()
+				.onChange(async (v) => { this.plugin.settings.legiblePx = v; this.plugin.syncLegible(); await this.plugin.saveSettings(); }));
 
 		new Setting(containerEl)
 			.setName(t('Show the zoom level'))

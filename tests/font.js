@@ -52,7 +52,7 @@ function elemento() {
 	ok(nodeFontPx(15, 0.5, 1.5) === 8.25, 'achicar con el cuadradito sigue andando');
 	ok(nodeFontPx(2, 0.1, -20) === 6, 'y nunca baja de 6 px');
 }
-{   // el ajuste aparece en las opciones, de 0 a 6 y de medio en medio
+{   // el ajuste aparece en las opciones, de 0 a 16 y de medio en medio
 	const { Setting } = require('./helpers/obsidian-stub.js');
 	Setting.sliders = [];
 	const app = { workspace: { on: () => {}, getLeavesOfType: () => [] }, vault: { on: () => {} } };
@@ -65,8 +65,8 @@ function elemento() {
 	const crear = (t) => { const e = { createEl: crear, empty: () => {}, appendChild: () => {}, kids: [] }; hechos.push(t); return e; };
 	tab.containerEl = { empty: () => {}, createEl: (t) => crear(t), appendChild: () => {} };
 	tab.display();
-	const sl = Setting.sliders.find((c) => c.limites && c.limites[0] === 0 && c.limites[1] === 6);
-	ok(!!sl && sl.limites[2] === 0.5, 'hay un control de 0 a 6 px, de medio en medio');
+	const sl = Setting.sliders.find((c) => c.limites && c.limites[0] === 0 && c.limites[1] === 16);
+	ok(!!sl && sl.limites[2] === 0.5, 'hay un control de 0 a 16 px, de medio en medio');
 	ok(sl && sl.valor === 0, 'y arranca en 0');
 }
 console.log(fails ? '\nFALLAS: ' + fails : '\nTodo OK');

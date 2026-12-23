@@ -30,6 +30,7 @@ class El {
 	set textContent(v) { this._text = v; this.kids = []; }
 	// como en el DOM: agregar un nodo que ya tenia padre lo saca de alli
 	appendChild(c) { if (c.parent) c.remove(); this.kids.push(c); c.parent = this; return c; }
+	get parentNode() { return this.parent; }
 	get firstChild() { return this.kids[0] || null; }
 	select() {}
 	addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }

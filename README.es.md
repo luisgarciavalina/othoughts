@@ -36,7 +36,10 @@ Othoughts es un proyecto independiente. No tiene relación con toketaWare ni con
 
 **Aspecto**
 - Siete estilos de mapa por canvas (papel, clásico, subrayado, pizarra, cuaderno, noche, o ninguno) y siete fondos, que se eligen por separado.
+- Cajas a la medida del texto, como en iThoughts: mientras escribís en una tarjeta de un mapa, la caja crece con el texto, y al terminar toma el ancho y el alto que necesita; los renglones largos se parten. Doble clic en cualquier borde de una tarjeta la ajusta, y desde el menú de la tarjeta se ajusta el mapa entero.
+- La letra de las tarjetas se puede agrandar hasta 16 px, desde la ruedita o las opciones.
 - Un cuadradito en cada tarjeta estira la caja y la letra juntas.
+- El texto se sigue leyendo al alejar: en vez de los bloques grises de Obsidian, cada tarjeta muestra su texto con letra más grande.
 - Opcionales: letra más grande en la raíz y las ramas principales, un zoom al abrir cada canvas y un indicador de zoom.
 
 **Líneas que se mantienen prolijas**
@@ -79,7 +82,7 @@ Por defecto la flecha va de madre a hija. Si una flecha tiene la punta solo del 
 
 ## Para tener en cuenta
 
-**Qué cambia apenas lo instalás.** Nada de tus archivos cambia hasta que uses un comando, con dos excepciones que se apagan en las opciones: las flechas cambian de lado cuando arrastrás una tarjeta (*Reacomodar los lados de las flechas*, que guarda los lados nuevos en el archivo del canvas), y las flechas se dibujan con curvas suaves (*Curvas suaves*, solo visual). Las dos valen para todos los canvas, no solo para los mapas.
+**Qué cambia apenas lo instalás.** Nada de tus archivos cambia hasta que uses un comando, con dos excepciones que se apagan en las opciones: las flechas cambian de lado cuando arrastrás una tarjeta (*Reacomodar los lados de las flechas*, que guarda los lados nuevos en el archivo del canvas), y las flechas se dibujan con curvas suaves (*Curvas suaves*, solo visual). Las dos valen para todos los canvas, no solo para los mapas. Además, las tarjetas de un mapa crecen con el texto mientras escribís y se ajustan a él cuando terminás, y el doble clic en un borde las ajusta en las dos direcciones (*Cajas a la medida del texto*).
 
 
 - **Las ramas colapsadas se guardan dentro del archivo del canvas**, en la tarjeta que las oculta. No las ven otros programas, ni Obsidian sin este plugin. **Antes de desinstalar el plugin, ejecutá *Expandir todas las ramas* en cada canvas que tenga ramas colapsadas.** Como red de seguridad, las últimas ramas colapsadas también quedan en los datos del plugin (*Restaurar ramas colapsadas perdidas*).

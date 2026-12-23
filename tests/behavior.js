@@ -91,6 +91,28 @@ console.log('\n--- el teclado solo actua sobre tarjetas que son parte de un mapa
 	ok(plugin.navigate('ArrowRight') === false, 'en un canvas sin mapas, las flechas no seleccionan nada por su cuenta');
 }
 
+console.log('\n--- organizar una rama no toca el resto del mapa');
+{
+	const { canvas, plugin } = k.setup(k.mapaBase());
+	const pos = (id) => { const n = canvas.nodes.get(id); return n.x + ',' + n.y; };
+	canvas.nodes.get('A1').moveTo({ x: 900, y: -300 });              // un hijo de A, desacomodado
+	canvas.nodes.get('C').moveTo({ x: 500, y: 700 });                // otra rama, desacomodada a proposito
+	canvas.nodes.get('B1').moveTo({ x: 1000, y: 260 });
+	const resto = ['R', 'B', 'C', 'B1', 'S', 'IMG'];
+	const fuera = resto.map(pos).join(' ');
+	const a = pos('A');
+	canvas.selectOnly(canvas.nodes.get('A'));
+	plugin.layout('right');
+	k.runFrames(); k.dropTimers(); canvas.frame();
+	ok(pos('A1') !== '900,-300', 'los hijos de la tarjeta elegida se acomodan');
+	ok(pos('A') === a, 'la tarjeta elegida queda donde estaba');
+	ok(resto.map(pos).join(' ') === fuera, 'y el resto del mapa no se mueve');
+	canvas.deselectAll();
+	plugin.layout('right');
+	k.runFrames(); k.dropTimers(); canvas.frame();
+	ok(pos('C') !== '500,700', 'sin nada elegido, se organiza el mapa entero');
+}
+
 console.log('\n--- tarjetas con imagenes (para los estilos)');
 {
 	// el DOM de mentira resuelve un selector compuesto preguntando por cada parte

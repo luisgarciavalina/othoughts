@@ -53,10 +53,52 @@
 	content: "+";
 }
 
-.mm-toggle-right { left: 100%; margin-left: var(--mm-gap); top: 50%; transform: translateY(-50%); }
-.mm-toggle-left { right: 100%; margin-right: var(--mm-gap); top: 50%; transform: translateY(-50%); }
-.mm-toggle-top { bottom: 100%; margin-bottom: var(--mm-gap); left: 50%; transform: translateX(-50%); }
-.mm-toggle-bottom { top: 100%; margin-top: var(--mm-gap); left: 50%; transform: translateX(-50%); }
+.mm-toggle-right { left: 100%; margin-left: var(--mm-gap); top: 50%; transform: translateY(-50%) scale(max(1, var(--zoom-multiplier, 1))); transform-origin: left center; }
+.mm-toggle-left { right: 100%; margin-right: var(--mm-gap); top: 50%; transform: translateY(-50%) scale(max(1, var(--zoom-multiplier, 1))); transform-origin: right center; }
+.mm-toggle-top { bottom: 100%; margin-bottom: var(--mm-gap); left: 50%; transform: translateX(-50%) scale(max(1, var(--zoom-multiplier, 1))); transform-origin: center bottom; }
+.mm-toggle-bottom { top: 100%; margin-top: var(--mm-gap); left: 50%; transform: translateX(-50%) scale(max(1, var(--zoom-multiplier, 1))); transform-origin: center top; }
+
+/* ------------------------------------------- letra legible al alejar */
+/* La etiqueta tapa el contenido (que sigue montado) cuando su letra ya no se lee. */
+.canvas-node-content.mm-far-on > *:not(.mm-far) { visibility: hidden; }
+
+.mm-far {
+	contain: strict;
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	padding: 0 var(--mm-far-pad);
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.mm-far-text {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: var(--mm-far-rows);
+	width: 100%;
+	overflow: hidden;
+	color: inherit;
+	font-size: var(--mm-far-px);
+	font-weight: 500;
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+	white-space: pre-line;
+}
+
+.mm-far-text.mm-far-one {
+	display: block;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* De lejos, el punto para estirar solo ensucia la tarjeta. */
+.canvas-wrapper.mm-legible.mod-zoomed-out .mm-grip { display: none; }
+
+/* Obsidian esconde los nombres de las notas al alejar; asi se siguen viendo. */
+.canvas-wrapper.mm-legible.mod-zoomed-out .canvas-node-label { display: block; }
 
 /* ------------------------------------------------- nodo colapsado */
 .canvas-node.mm-collapsed .canvas-node-container {
