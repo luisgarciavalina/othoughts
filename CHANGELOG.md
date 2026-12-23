@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.4.1
+
+- Groups follow their branch: a group whose cards are all hidden by collapsing a branch is hidden with them, and comes back when you expand it. A group that also holds other cards stays. Thanks to stone18jo for the report.
+
 ## 5.4.0
 
 - **Text stays readable when you zoom out.** Obsidian replaces the text of every card with a gray block below 31 %. Now each card keeps its text at any zoom, in larger letters as you move away; if it does not all fit, you see the beginning. The smallest size on screen can be set, and the feature can be turned off. The canvas file is not changed.

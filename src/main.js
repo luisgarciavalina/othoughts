@@ -1195,11 +1195,12 @@ function clearanceShift(boxes, placed, horiz, margin) {
 	return shift;
 }
 
-/** Nodos contenidos dentro de cada grupo (antes de mover nada). */
-function groupMembership(data) {
+/** Nodos contenidos dentro de cada grupo (antes de mover nada). Lo anotado en `known` manda. */
+function groupMembership(data, known) {
 	const members = new Map();
 	for (const g of data.nodes) {
 		if (g.type !== 'group') continue;
+		if (known && known.has(g.id)) { members.set(g.id, known.get(g.id)); continue; }
 		const ids = [];
 		for (const n of data.nodes) {
 			if (n === g || n.type === 'group') continue;
@@ -1273,7 +1274,7 @@ function layoutBox(positions, sizeOf) {
  * momento. Nunca se vuelve a escribir una foto vieja del canvas: si mientras
  * tanto escribiste, creaste o borraste algo, eso queda como esta.
  */
-function runLayout(canvas, entries, dir, settings, stack, onDone, bySide) {
+function runLayout(canvas, entries, dir, settings, stack, onDone, bySide, known) {
 	if (!entries.length) return 0;
 	flushLayout(canvas);
 	const data = safeData(canvas);
@@ -1281,7 +1282,7 @@ function runLayout(canvas, entries, dir, settings, stack, onDone, bySide) {
 	const horiz = dir === 'right' || dir === 'left' || dir === 'both-h';
 	const sizeOf = new Map(data.nodes.map((n) => [n.id, { w: n.width || 250, h: n.height || 60 }]));
 	const actual = new Map(data.nodes.map((n) => [n.id, n]));
-	const members = settings.refitGroups ? groupMembership(data) : null;
+	const members = settings.refitGroups ? groupMembership(data, known) : null;
 	const pad = Math.max(20, Math.round(settings.siblingGap / 2));
 
 	const finalPos = new Map();
@@ -1396,12 +1397,17 @@ function runLayout(canvas, entries, dir, settings, stack, onDone, bySide) {
 /**
  * Saca del canvas el subarbol de `entry` y lo guarda dentro del propio nodo
  * (clave mmCollapsedData del JSON del canvas). Muta `data`.
+ * Los grupos que solo contienen tarjetas de la rama se guardan con ella.
+ * `known` (opcional) dice que tarjetas tiene un grupo, si ya se sabe.
  * Devuelve el payload guardado o null.
  */
-function collapseInData(data, entry) {
+function collapseInData(data, entry, known) {
 	const descendants = subtreeOf(entry, false);
 	if (!descendants.length) return null;
 	const ids = new Set(descendants.map((n) => n.id));
+	groupMembership(data, known).forEach((cards, gid) => {
+		if (cards.every((id) => ids.has(id))) ids.add(gid);
+	});
 
 	const keptNodes = [];
 	const takenNodes = [];
@@ -1426,8 +1432,17 @@ function collapseInData(data, entry) {
 	return payload;
 }
 
-/** Devuelve al canvas el subarbol guardado en el nodo. Muta `data`. */
-function expandInData(data, nodeId) {
+/** Cuantas tarjetas guarda una rama colapsada (los grupos no se cuentan). */
+function hiddenCards(payload) {
+	return payload && Array.isArray(payload.nodes) ? payload.nodes.filter((n) => n.type !== 'group').length : 0;
+}
+
+/**
+ * Devuelve al canvas el subarbol guardado en el nodo. Muta `data`. En `known`
+ * (un Map, opcional) anota que tarjetas tiene cada grupo que vuelve: mientras la
+ * rama estuvo cerrada, otras tarjetas pudieron ocupar ese lugar y no son suyas.
+ */
+function expandInData(data, nodeId, known) {
 	const holder = data.nodes.find((n) => n.id === nodeId);
 	if (!holder) return 0;
 	const payload = holder[PAYLOAD_KEY];
@@ -1437,10 +1452,12 @@ function expandInData(data, nodeId) {
 
 	const nodeIds = new Set(data.nodes.map((n) => n.id));
 	let restored = 0;
+	if (known) groupMembership({ nodes: payload.nodes }).forEach((ids, gid) => known.set(gid, ids));
 	for (const n of payload.nodes) {
 		if (nodeIds.has(n.id)) continue;
-		data.nodes.push(n);
 		nodeIds.add(n.id);
+		if (n.type === 'group') { data.nodes.unshift(n); continue; } // los grupos van detras de las tarjetas
+		data.nodes.push(n);
 		restored++;
 	}
 	if (!data.edges) data.edges = [];
@@ -2622,7 +2639,7 @@ function syncDecorations(canvas, settings, plugin) {
 			const hasBranch = settings.showBadge && entry && (collapsed || entry.children.length > 0);
 			if (hasBranch) {
 				const payload = d[PAYLOAD_KEY];
-				const count = payload && Array.isArray(payload.nodes) ? payload.nodes.length : 0;
+				const count = hiddenCards(payload);
 				updateToggle(plugin, node, el, entry, collapsed, count);
 			} else {
 				removeToggle(el);
@@ -3028,7 +3045,7 @@ class OutlineView extends ItemView {
 
 		if (it.collapsed) {
 			const payload = it.data[PAYLOAD_KEY];
-			const count = payload && Array.isArray(payload.nodes) ? payload.nodes.length : 0;
+			const count = hiddenCards(payload);
 			const badge = document.createElement('div');
 			badge.className = 'mm-outline-count';
 			badge.textContent = '+' + count;
@@ -3660,7 +3677,7 @@ class CanvasMindmapTools extends Plugin {
 	 * Reacomoda el mapa solo si el canvas esta en modo Completa o Parcial.
 	 * `reason` es 'collapse' (colapsar/expandir) o 'move' (soltar una rama).
 	 */
-	autoRelayout(canvas, reason) {
+	autoRelayout(canvas, reason, known) {
 		if (!canvas || canvas.readonly) return false;
 		this.prepare(canvas);
 		const st = this.mapState(canvas);
@@ -3669,7 +3686,7 @@ class CanvasMindmapTools extends Plugin {
 		const graph = buildGraph(canvas, this.settings);
 		const entries = graph.roots.filter((r) => r.children.length);
 		if (!entries.length) return false;
-		runLayout(canvas, entries, st.dir, this.settings, 'touch', null, true);
+		runLayout(canvas, entries, st.dir, this.settings, 'touch', null, true, known);
 		return true;
 	}
 
@@ -3774,13 +3791,14 @@ class CanvasMindmapTools extends Plugin {
 		const pending = [];
 		let collapsed = 0;
 		let expanded = 0;
+		const known = new Map();
 		for (const entry of entries) {
 			if (entry.collapsed) {
-				expanded += expandInData(data, entry.id);
+				expanded += expandInData(data, entry.id, known);
 			} else {
 				const payload = collapseInData(data, entry);
 				if (payload) {
-					collapsed += payload.nodes.length;
+					collapsed += hiddenCards(payload);
 					checkIds.push(entry.id);
 					pending.push({ id: entry.id, payload });
 				}
@@ -3792,7 +3810,7 @@ class CanvasMindmapTools extends Plugin {
 		}
 		if (!this.applyVerified(canvas, data, snapshot, checkIds)) return;
 		for (const p of pending) this.pushBackup(canvas, p.id, p.payload);
-		this.autoRelayout(canvas, 'collapse');
+		this.autoRelayout(canvas, 'collapse', known);
 		new Notice(collapsed ? t('Branch collapsed: {n} cards hidden.', { n: collapsed }) : t('Branch expanded: {n} cards.', { n: expanded }));
 	}
 
@@ -3812,7 +3830,7 @@ class CanvasMindmapTools extends Plugin {
 		for (const entry of candidates) {
 			const payload = collapseInData(data, entry);
 			if (payload) {
-				total += payload.nodes.length;
+				total += hiddenCards(payload);
 				checkIds.push(entry.id);
 				pending.push({ id: entry.id, payload });
 			}
@@ -3823,17 +3841,18 @@ class CanvasMindmapTools extends Plugin {
 		new Notice(t('All branches collapsed: {n} cards hidden.', { n: total }));
 	}
 
-	expandAll(silent) {
+	expandAll(silent, known) {
 		const canvas = this.requireCanvas();
 		if (!canvas) return 0;
 		const data = safeData(canvas);
 		if (!data) return;
 		let total = 0;
+		const groups = known || new Map();
 		let guard = 0;
 		while (guard++ < 1000) {
 			const next = data.nodes.find((n) => n[COLLAPSED_KEY] || n[PAYLOAD_KEY]);
 			if (!next) break;
-			total += expandInData(data, next.id);
+			total += expandInData(data, next.id, groups);
 		}
 		if (!total) {
 			if (!silent) new Notice(t('There are no collapsed branches.'));
@@ -3841,7 +3860,7 @@ class CanvasMindmapTools extends Plugin {
 		}
 		applyCanvasData(canvas, data);
 		if (!silent) {
-			this.autoRelayout(canvas, 'collapse');
+			this.autoRelayout(canvas, 'collapse', groups);
 			new Notice(t('Branches expanded: {n} cards.', { n: total }));
 		}
 		return total;
@@ -5293,7 +5312,8 @@ class CanvasMindmapTools extends Plugin {
 	collapseToLevel(level) {
 		const canvas = this.requireCanvas();
 		if (!canvas) return;
-		this.expandAll(true);
+		const known = new Map(); // que tarjetas tiene cada grupo que se acaba de abrir
+		this.expandAll(true, known);
 		const graph = buildGraph(canvas, this.settings);
 		const data = safeData(canvas);
 		if (!data) return;
@@ -5304,9 +5324,9 @@ class CanvasMindmapTools extends Plugin {
 		const pending = [];
 		let total = 0;
 		for (const entry of targets) {
-			const payload = collapseInData(data, entry);
+			const payload = collapseInData(data, entry, known);
 			if (payload) {
-				total += payload.nodes.length;
+				total += hiddenCards(payload);
 				checkIds.push(entry.id);
 				pending.push({ id: entry.id, payload });
 			}
@@ -5314,7 +5334,7 @@ class CanvasMindmapTools extends Plugin {
 		if (!total) { new Notice(t('The map already fits in {n} level(s).', { n: level })); return; }
 		if (!this.applyVerified(canvas, data, snapshot, checkIds)) return;
 		for (const p of pending) this.pushBackup(canvas, p.id, p.payload);
-		this.autoRelayout(canvas, 'collapse');
+		this.autoRelayout(canvas, 'collapse', known);
 		new Notice(t('Showing {n} level(s): {hidden} cards hidden.', { n: level, hidden: total }));
 	}
 
@@ -5380,7 +5400,7 @@ class CanvasMindmapTools extends Plugin {
 				data.nodes.push(n);
 				nodeIds.add(n.id);
 				present.add(n.id);
-				restored++;
+				if (n.type !== 'group') restored++;
 			}
 			for (const e of (b.payload.edges || [])) {
 				if (edgeIds.has(e.id)) continue;
@@ -5987,7 +6007,7 @@ class CanvasMindmapTools extends Plugin {
 		if (branchy) {
 			if (first.collapsed) {
 				const payload = first.data[PAYLOAD_KEY];
-				const hidden = payload && Array.isArray(payload.nodes) ? payload.nodes.length : 0;
+				const hidden = hiddenCards(payload);
 				add(menu, (hidden && !many ? t('Expand branch ({n} cards)', { n: hidden }) : t('Expand branch')) + suffix,
 					'chevrons-up-down', () => this.toggleCollapse(many ? null : nodes[0]));
 			} else {

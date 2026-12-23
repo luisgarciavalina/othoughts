@@ -5,7 +5,7 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const tests = ['guidelines', 'i18n', 'font', 'frames', 'panel', 'connections', 'outline-export', 'behavior', 'edges', 'snapshots', 'fit', 'layout', 'far', 'menu', 'stress'];
+const tests = ['guidelines', 'i18n', 'font', 'frames', 'panel', 'connections', 'outline-export', 'behavior', 'edges', 'snapshots', 'fit', 'layout', 'far', 'menu', 'groups', 'stress'];
 let failed = 0;
 
 for (const name of tests) {

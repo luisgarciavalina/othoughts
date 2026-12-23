@@ -33,7 +33,7 @@ const EXPOSED = [
 	'edgeSidesFor', 'fitEdgesLive', 'smoothBezier', 'smoothEdge', 'installCurvePatch', 'removeCurvePatch', 'SnapshotsView',
 	'parseSnapshotName', 'snapshotStamp', 'snapshotIndex', 'snapshotDiff', 'sameMap', 'snapshotDue', 'cleanSnapshotLabel', 'SNAPSHOTS_VIEW',
 	'fitBounds', 'measureCardNative', 'estimateCardSize', 'plainLine', 'fitAnchor', 'anchoredRect', 'fittable', 'FONT_BUMP_MAX',
-	'packBranches', 'clearanceShift', 'farText', 'farFit', 'farScale', 'wordWidths', 'countLines', 'syncFar',
+	'packBranches', 'clearanceShift', 'groupMembership', 'hiddenCards', 'farText', 'farFit', 'farScale', 'wordWidths', 'countLines', 'syncFar',
 ];
 
 const FOOTER = `
